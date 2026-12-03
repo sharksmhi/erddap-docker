@@ -2,10 +2,10 @@
 admin_username: erddap
 admin_extra_groups:
   - sudo
-  - erddap-data
+  - "{{ erddap_data_group }}"
 
 user_groups:
-  - erddap-data
+  - "{{ erddap_data_group }}"
   - docker
 
 ssh_permit_root_login: prohibit-password

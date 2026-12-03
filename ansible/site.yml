@@ -12,7 +12,8 @@
     - vars.yml
   roles:
     - common
-    - uv
+    - role: uv
+      tags: [adduser]
     - firewall
     - docker
     - erddap

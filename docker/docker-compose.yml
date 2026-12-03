@@ -1,26 +1,7 @@
-version: "3"
 services:
-  fix-permissions:
-    image: axiom/docker-erddap:v2.28.1
-    user: "0:0"
-    command:
-      - /bin/bash
-      - -c
-      - |
-        set -eux
-        chmod -R 2775 /data || true
-        chmod -R 755 /erddapData/hardFlag || true
-    volumes:
-      - ../data:/data
-      - ./erddapData:/erddapData
-    restart: "no"
-
   erddap:
-    image: axiom/docker-erddap:v2.28.1
-    user: "0:0"
+    image: axiom/docker-erddap:v2.31.1
     restart: unless-stopped
-    depends_on:
-      - fix-permissions
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
@@ -29,38 +10,39 @@ services:
       timeout: 5s
       retries: 3
     volumes:
-      - ../data:/data
-      - ./datasets.d:/datasets.d
-      - ./erddapData:/erddapData
-      - ./content:/usr/local/tomcat/content/erddap
-      - ./tomcatLogs:/usr/local/tomcat/logs
+      - ${ERDDAP_DATA_DIR}/files:/data
+      - ${ERDDAP_DATA_DIR}/datasets.d:/datasets.d
+      - ${ERDDAP_CACHE_DIR}/erddapData:/erddapData
+      - ${ERDDAP_CACHE_DIR}/tomcatLogs:/usr/local/tomcat/logs
+      - ./content/:/usr/local/tomcat/content/erddap
     environment:
-      #note: these can also be set in /usr/local/tomcat/bin/config.sh
+      TOMCAT_USER_ID: ${ERDDAP_UID:?Set ERDDAP_UID in .env}
+      TOMCAT_GROUP_ID: ${ERDDAP_GID:?Set ERDDAP_GID in .env}
       ERDDAP_MIN_MEMORY: 2G
-      ERDDAP_MAX_MEMORY: 12G
+      ERDDAP_MAX_MEMORY: ${ERDDAP_MAX_MEMORY}
       ERDDAP_bigParentDirectory: /erddapData/
-      ERDDAP_baseUrl: https://erddap.nodc.se
-      ERDDAP_baseHttpsUrl: https://erddap.nodc.se
-      ERDDAP_flagKeyKey: change-this-value!!
-      ERDDAP_emailEverythingTo:
-      ERDDAP_emailDailyReportTo:
-      ERDDAP_emailFromAddress:
-      ERDDAP_emailUserName:
-      ERDDAP_emailPassword:
-      ERDDAP_emailProperties:
-      ERDDAP_emailSmtpHost:
-      ERDDAP_emailSmtpPort:
-      ERDDAP_adminInstitution: Swedish Meteorological and Hydrological Institute
-      ERDDAP_adminInstitutionUrl: https://www.nodc.se
-      ERDDAP_adminIndividualName: SMHI NODC
-      ERDDAP_adminPosition: Data Manager
-      ERDDAP_adminPhone: "+46 (0)11 495 80 00"
-      ERDDAP_adminAddress: "Göteborgseskaderns plats 3"
-      ERDDAP_adminCity: Västra Frölunda
-      ERDDAP_adminStateOrProvince: Västra Götalands Län
-      ERDDAP_adminPostalCode: "SE-421 71"
-      ERDDAP_adminCountry: Sweden
-      ERDDAP_adminEmail: nodc@smhi.se
+      ERDDAP_baseUrl: https://${ERDDAP_DOMAIN}
+      ERDDAP_baseHttpsUrl: https://${ERDDAP_DOMAIN}
+      ERDDAP_flagKeyKey: ${ERDDAP_flagKeyKey}
+      ERDDAP_emailEverythingTo: ${ERDDAP_emailEverythingTo}
+      ERDDAP_emailDailyReportTo: ${ERDDAP_emailDailyReportTo}
+      ERDDAP_emailFromAddress: ${ERDDAP_emailFromAddress}
+      ERDDAP_emailUserName: ${ERDDAP_emailUserName}
+      ERDDAP_emailPassword: ${ERDDAP_emailPassword}
+      ERDDAP_emailProperties: ${ERDDAP_emailProperties}
+      ERDDAP_emailSmtpHost: ${ERDDAP_emailSmtpHost}
+      ERDDAP_emailSmtpPort: ${ERDDAP_emailSmtpPort}
+      ERDDAP_adminInstitution: ${ERDDAP_adminInstitution}
+      ERDDAP_adminInstitutionUrl: ${ERDDAP_adminInstitutionUrl}
+      ERDDAP_adminIndividualName: ${ERDDAP_adminIndividualName}
+      ERDDAP_adminPosition: ${ERDDAP_adminPosition}
+      ERDDAP_adminPhone: ${ERDDAP_adminPhone}
+      ERDDAP_adminAddress: ${ERDDAP_adminAddress}
+      ERDDAP_adminCity: ${ERDDAP_adminCity}
+      ERDDAP_adminStateOrProvince: ${ERDDAP_adminStateOrProvince}
+      ERDDAP_adminPostalCode: ${ERDDAP_adminPostalCode}
+      ERDDAP_adminCountry: ${ERDDAP_adminCountry}
+      ERDDAP_adminEmail: ${ERDDAP_adminEmail}
 
   caddy:
     image: caddy:2
@@ -74,6 +56,8 @@ services:
       - caddy_config:/config
     depends_on:
       - erddap
+    environment:
+      ERDDAP_DOMAIN: ${ERDDAP_DOMAIN}
 
 volumes:
   caddy_data:

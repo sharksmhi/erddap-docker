@@ -4,3 +4,7 @@ class RepoNotFoundError(Exception):
 
 class DatasetNotInRepoError(Exception):
     pass
+
+
+class ConfigError(Exception):
+    pass

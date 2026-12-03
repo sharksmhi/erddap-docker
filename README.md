@@ -10,25 +10,54 @@ This repository contains the complete toolchain for the ERDDAP server hosted on 
 
 ### Prerequisites
 
-The intended target for all instructions and scripts is a server running Ubuntu 22.04.4 LTS (Jammy Jellyfish).
+The intended target is a server running Ubuntu 26.04 LTS (Resolute Raccoon) with two
+extra volumes, formatted and mounted before running the setup:
+
+| Mount point          | Contents                                   | Should have backup |
+|----------------------|--------------------------------------------|--------|
+| `/srv/erddap/data`   | Data files (`files/`) and dataset XML (`datasets.d/`) | Yes |
+| `/srv/erddap/cache`  | ERDDAP cache (`erddapData/`) and Tomcat logs | No, can be rebuilt |
+
+Example, after checking with `lsblk` which device is which (`mkfs` erases the disk):
+
+```console
+sudo mkfs.ext4 -L erddap-data  /dev/vdb
+sudo mkfs.ext4 -L erddap-cache /dev/vdc
+sudo mkdir -p /srv/erddap/data /srv/erddap/cache
+echo "LABEL=erddap-data  /srv/erddap/data  ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab
+echo "LABEL=erddap-cache /srv/erddap/cache ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload && sudo mount -a
+```
+
+The setup stops if the volumes are not mounted. To run without separate volumes, set
+`erddap_require_mounts: false` in `ansible/vars.yml`.
 
 ### Cloning erddap-docker
 
-Using the root user, clone this repository on the server as `/srv/erddap/`.
+Clone this repository on the server as `/opt/erddap-docker/`:
 
-Links:
-
-- https://github.com/sharksmhi/erddap-docker (the repository)
+```console
+sudo git clone https://github.com/sharksmhi/erddap-docker.git /opt/erddap-docker
+```
 
 ### Running the setup
 
-The script `scripts/manage.sh setup` installs Ansible (with required community collections) and then runs the playbook
-in `ansible/`. The playbook does the following:
+The script `scripts/manage.sh setup` installs Ansible and then runs the playbook in
+`ansible/`. The playbook does the following:
 
 - Creates the admin user `erddap` and makes sure that it can't be logged in using password.
 - Enables the ufw firewall, disabling all incoming traffic except ssh, http, and https.
-- Installs docker and docker-compose.
-- Installs a systemd service that makes sure that the docker-compose file in `/docker/` is always running.
+- Installs docker and docker-compose, with limited container log size.
+- Creates the system user `erddap-svc` that ERDDAP runs as, and the group `erddap-data`
+  shared by everyone who manages data.
+- Creates the directories on the data and cache volumes with the right owners and
+  permissions. New files in the data directories are group-writable.
+- Creates `docker/.env` from `docker/.env.example` and fills in paths, user and group ids.
+- Installs a systemd service that makes sure that the docker-compose file in `docker/` is
+  always running, but only after the volumes are mounted.
+
+ERDDAP is not started until `docker/.env` has been edited (see below). Run
+`scripts/manage.sh sync` afterwards.
 
 At any point, the setup can be verified with the script `scripts/manage.sh sync` (use flag `--check` for a read-only
 dry run).
@@ -39,7 +68,7 @@ You can optionally create personal users that are allowed to add and manage data
 done with:
 
 ```console
-bash scripts/manage.sh add-user <username>
+scripts/manage.sh add-user <username>
 ```
 
 The created user will get the correct groups to manage data and also an installation of erdap-cli (see below).
@@ -50,17 +79,24 @@ to the file `/home/USERNAME/.ssh/authorized_keys`. For an introduction to SSH ke
 
 ### Updating the configuration
 
-In `docker/docker-compose.yml` you should manually change the value for variables starting with "ERDDAP_".
+Settings that differ between servers, and secrets, live in `docker/.env` (not in git).
+The setup creates it from `docker/.env.example`. Edit at least:
 
-Especially `ERDDAP_flagKeyKey` should be changed to any string value (the documentation recommends to use a phrase).
-This value is secret, but you will not have to enter it somewhere else and it can be changed anytime.
+- `ERDDAP_DOMAIN`: the public host name. Its DNS record must point to the server
+  before ERDDAP starts, or Caddy can't get a TLS certificate.
+- `ERDDAP_flagKeyKey`: any secret phrase. You will not have to enter it anywhere else
+  and it can be changed anytime.
+- The `ERDDAP_email*` settings, if ERDDAP should send email.
+
+`ERDDAP_DATA_DIR`, `ERDDAP_CACHE_DIR`, `ERDDAP_UID` and `ERDDAP_GID` are managed by the
+setup. Change paths in `ansible/vars.yml` instead.
 
 #### Using git when testing out configurations
 
-When experimenting with configurations, there is always a risk that you don't remember what you have changed. Make use
-of the fact that all files are within git repositories.
+When experimenting with configurations, there is always a risk that you don't remember what you have changed. Everything
+inside `/opt/erddap-docker` is kept under version control.
 
-See which files and lines have been updated in a repository.
+See which files and lines have been updated in a repository:
 
 ```console
 $ git diff
