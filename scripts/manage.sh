@@ -13,17 +13,16 @@ require_ansible() {
     sudo apt-get install -y ansible
   fi
 
-  local required_collection="community.general"
-  local required_version="1.3.6"
-
-  if ansible-galaxy collection list "$required_collection" 2>/dev/null \
-     | grep -q "$required_collection.*$required_version"; then
-    return 0
-  fi
-
-  echo "Installing ${required_collection}:${required_version}..."
-  ansible-galaxy collection install \
-    "${required_collection}:${required_version}"
+  # Ubuntu's ansible package already bundles these. Only install if missing,
+  # so an old copy in ~/.ansible never shadows the bundled version.
+  local collection
+  for collection in community.general ansible.posix; do
+    if ! ansible-galaxy collection list "$collection" 2>/dev/null \
+       | grep -q "^${collection} "; then
+      echo "Installing ${collection}..."
+      ansible-galaxy collection install "$collection"
+    fi
+  done
 }
 
 ensure_ansible() {

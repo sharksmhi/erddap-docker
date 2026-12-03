@@ -1,10 +1,21 @@
 # ---- Paths ----
-erddap_root: /srv/erddap
+# The repository (code and shared configuration).
+erddap_root: /opt/erddap-docker
 erddap_cli_root: "{{ erddap_root }}/python/"
-erddap_docker_root: "{{ erddap_root }}/docker/"
+erddap_docker_root: "{{ erddap_root }}/docker"
+erddap_env_file: "{{ erddap_docker_root }}/.env"
 
-erddap_data_dir: "{{ erddap_root }}/data/"
-erddap_datasets_dir: "{{ erddap_docker_root }}/datasets.d/"
+# Separate volumes, formatted and mounted by the admin (see README).
+# Data files and dataset definitions. Back this up.
+erddap_data_root: /srv/erddap/data
+# ERDDAP cache and logs. Can be deleted and rebuilt.
+erddap_cache_root: /srv/erddap/cache
+# Stop if the volumes above are not mounted, so data never ends up on the OS disk.
+erddap_require_mounts: true
 
 # ---- Users ----
+# System user that Tomcat/ERDDAP runs as inside the container (TOMCAT_USER_ID).
+erddap_service_user: erddap-svc
+# Group shared by the service user and everyone who manages data.
+erddap_data_group: erddap-data
 new_user: ""

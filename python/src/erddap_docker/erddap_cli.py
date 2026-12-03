@@ -95,8 +95,7 @@ def xml_from_data(
         print(dataset_xml)
     else:
         if not output_dir:
-            repo_root = erddap_container.get_project_root()
-            output_dir = repo_root / "docker" / "datasets.d"
+            output_dir = erddap_container.get_datasets_d_dir()
         output_path = output_dir / input_path.with_suffix(".xml").name
         output_path.write_text(dataset_xml)
         print(f"Wrote dataset xml to '{output_path}'.")

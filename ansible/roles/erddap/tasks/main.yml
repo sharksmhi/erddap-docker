@@ -1,25 +1,142 @@
 ---
-- name: Ensure data dir exists
-  ansible.builtin.file:
-    path: "{{ erddap_data_dir }}"
-    state: directory
-    mode: "2775"
+- name: Install ACL tools
+  ansible.builtin.apt:
+    name: acl
+    state: present
 
-- name: Ensure datasets.d dir exists
+- name: Check that the data and cache volumes are mounted
+  ansible.builtin.command: "mountpoint -q {{ item }}"
+  loop:
+    - "{{ erddap_data_root }}"
+    - "{{ erddap_cache_root }}"
+  register: erddap_mount_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: erddap_require_mounts | bool
+
+- name: Stop if a volume is missing
+  ansible.builtin.assert:
+    that: erddap_mount_check.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+    fail_msg: >-
+      {{ erddap_data_root }} and {{ erddap_cache_root }} must be mounted volumes.
+      Mount them (see README) or set erddap_require_mounts: false.
+  when: erddap_require_mounts | bool
+
+- name: Ensure ERDDAP service user exists
+  ansible.builtin.user:
+    name: "{{ erddap_service_user }}"
+    group: "{{ erddap_data_group }}"
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: /usr/sbin/nologin
+  register: erddap_service_user_info
+
+- name: Look up the data group
+  ansible.builtin.getent:
+    database: group
+    key: "{{ erddap_data_group }}"
+
+- name: Ensure shared data directories exist
   ansible.builtin.file:
-    path: "{{ erddap_datasets_dir }}"
+    path: "{{ item }}"
     state: directory
+    owner: root
+    group: "{{ erddap_data_group }}"
     mode: "2775"
+  loop:
+    - "{{ erddap_data_root }}/files"
+    - "{{ erddap_data_root }}/datasets.d"
+
+- name: Make new files in shared data directories group-writable
+  ansible.posix.acl:
+    path: "{{ item }}"
+    etype: group
+    permissions: rwX
+    default: true
+    state: present
+  loop:
+    - "{{ erddap_data_root }}/files"
+    - "{{ erddap_data_root }}/datasets.d"
+
+- name: Ensure cache directories exist
+  ansible.builtin.file:
+    path: "{{ erddap_cache_root }}/{{ item }}"
+    state: directory
+    owner: "{{ erddap_service_user }}"
+    group: "{{ erddap_data_group }}"
+    mode: "0775"
+  loop:
+    - erddapData
+    - tomcatLogs
+
+- name: Create docker/.env from the example if it does not exist
+  ansible.builtin.copy:
+    src: "{{ erddap_docker_root }}/.env.example"
+    dest: "{{ erddap_env_file }}"
+    remote_src: true
+    force: false
+    owner: root
+    group: "{{ erddap_data_group }}"
+    mode: "0640"
+
+- name: Write host-specific settings to docker/.env
+  ansible.builtin.lineinfile:
+    path: "{{ erddap_env_file }}"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    create: true
+    owner: root
+    group: "{{ erddap_data_group }}"
+    mode: "0640"
+  loop: "{{ erddap_env_settings | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    erddap_env_settings:
+      ERDDAP_DATA_DIR: "{{ erddap_data_root }}"
+      ERDDAP_CACHE_DIR: "{{ erddap_cache_root }}"
+      ERDDAP_UID: "{{ erddap_service_user_info.uid | default('') }}"
+      ERDDAP_GID: "{{ ansible_facts.getent_group[erddap_data_group][1] }}"
+  notify: Restart ERDDAP
+
+- name: Check whether docker/.env still has placeholder values
+  ansible.builtin.command: "grep -q 'change-this-value' {{ erddap_env_file }}"
+  register: erddap_env_placeholder
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Note whether docker/.env is ready
+  ansible.builtin.set_fact:
+    erddap_env_ready: "{{ erddap_env_placeholder.rc == 1 }}"
 
 - name: Install ERDDAP systemd service unit
   ansible.builtin.template:
     src: erddap.service.j2
     dest: /etc/systemd/system/erddap.service
     mode: "0644"
-  notify: Reload systemd
+  notify:
+    - Reload systemd
+    - Restart ERDDAP
 
-- name: Enable and start ERDDAP service
+- name: Enable ERDDAP service
   ansible.builtin.systemd:
     name: erddap
     enabled: true
+    daemon_reload: true
+
+- name: Start ERDDAP service
+  ansible.builtin.systemd:
+    name: erddap
     state: started
+  when: erddap_env_ready | bool
+
+- name: Remind about docker/.env
+  ansible.builtin.debug:
+    msg: >-
+      ERDDAP was not started: {{ erddap_env_file }} still contains placeholder values.
+      Set ERDDAP_DOMAIN, ERDDAP_flagKeyKey and the email settings, then run
+      'scripts/manage.sh sync'.
+  when: not erddap_env_ready | bool
