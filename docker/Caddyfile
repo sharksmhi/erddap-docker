@@ -1,3 +1,7 @@
-erddap.nodc.se {
+{
+    default_sni {$ERDDAP_DOMAIN}
+}
+
+{$ERDDAP_DOMAIN} {
     reverse_proxy erddap:8080
 }

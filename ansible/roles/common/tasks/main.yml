@@ -1,7 +1,7 @@
 ---
 - name: Ensure erddap-data group exists
   ansible.builtin.group:
-    name: erddap-data
+    name: "{{ erddap_data_group }}"
     state: present
   tags: [adduser]
 
@@ -53,7 +53,9 @@
 - name: Ensure authorized_keys exists for user
   ansible.builtin.file:
     path: "/home/{{ new_user }}/.ssh/authorized_keys"
-    state: file
+    state: touch
+    access_time: preserve
+    modification_time: preserve
     owner: "{{ new_user }}"
     group: "{{ new_user }}"
     mode: "0600"

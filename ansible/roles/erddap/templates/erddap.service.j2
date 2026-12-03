@@ -3,10 +3,12 @@ Description=ERDDAP stack (Docker Compose)
 Wants=network-online.target
 After=network-online.target docker.service
 Requires=docker.service
+# Never start on empty directories if a volume failed to mount.
+RequiresMountsFor={{ erddap_data_root }} {{ erddap_cache_root }}
 
 [Service]
 Type=oneshot
-WorkingDirectory={{ erddap_root }}/docker
+WorkingDirectory={{ erddap_docker_root }}
 ExecStart=/usr/bin/docker compose up -d --remove-orphans
 ExecStop=/usr/bin/docker compose stop
 RemainAfterExit=yes

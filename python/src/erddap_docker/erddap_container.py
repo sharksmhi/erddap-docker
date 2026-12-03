@@ -1,6 +1,6 @@
-import datetime
 import os
 import re
+import shlex
 import subprocess
 import tomllib
 from collections import defaultdict
@@ -8,16 +8,18 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from dotenv import dotenv_values
 from lxml import etree
 from rich import print as rich_print
 from rich.panel import Panel
 
-from erddap_docker.errors import DatasetNotInRepoError, RepoNotFoundError
+from erddap_docker.errors import ConfigError, DatasetNotInRepoError, RepoNotFoundError
 
 ERDDAP_SERVICE = "erddap"
 ERDDAP_REPO_ENV_VAR = "ERDDAP_REPO_DIR"
-ERDDAP_CONTAINER_MANAGER_ENV_VAR = "ERDDAP_CONTAINER_MANAGER"
 ERDDAP_CONTAINER_COMPOSER_ENV_VAR = "ERDDAP_CONTAINER_COMPOSER"
+DEFAULT_REPO_ROOT = Path("/opt/erddap-docker")
+ERDDAP_WEB_INF = "/usr/local/tomcat/webapps/erddap/WEB-INF"
 
 
 @lru_cache(maxsize=32)
@@ -36,9 +38,8 @@ def get_project_root(explicit_root: Path | None = None, env_var: str | None = No
     if root_from_cwd := _locate_repo_root_from_cwd():
         return root_from_cwd
 
-    root_from_default_location = Path("/srv/erddap")
-    if root_from_default_location.is_dir():
-        return root_from_default_location
+    if DEFAULT_REPO_ROOT.is_dir():
+        return DEFAULT_REPO_ROOT
 
     raise RepoNotFoundError("Could not locate project root.")
 
@@ -67,6 +68,39 @@ def _locate_repo_root_from_cwd() -> Path | None:
     return None
 
 
+@lru_cache(maxsize=1)
+def get_settings() -> dict[str, str]:
+    env_file = get_project_root() / "docker" / ".env"
+    settings = {
+        key: value for key, value in dotenv_values(env_file).items() if value is not None
+    }
+    settings.update(
+        {key: value for key, value in os.environ.items() if key.startswith("ERDDAP_")}
+    )
+    return settings
+
+
+def _data_root() -> Path:
+    if value := get_settings().get("ERDDAP_DATA_DIR"):
+        return Path(value)
+    raise ConfigError("ERDDAP_DATA_DIR is not set. Add it to docker/.env")
+
+
+def get_data_dir() -> Path:
+    return _data_root() / "files"
+
+
+def get_datasets_d_dir() -> Path:
+    return _data_root() / "datasets.d"
+
+
+def get_compose_command() -> list[str]:
+    repo_root = get_project_root()
+    composer = os.environ.get(ERDDAP_CONTAINER_COMPOSER_ENV_VAR, "docker compose")
+    composer_file = repo_root / "docker" / "docker-compose.yml"
+    return [*shlex.split(composer), "-f", str(composer_file)]
+
+
 def run_command(
     command: list[str], capture: bool = False
 ) -> subprocess.CompletedProcess[str]:
@@ -82,20 +116,15 @@ def run_command(
 def run_command_in_service_container(
     service: str, command: list[str], capture: bool = False
 ) -> str:
-    repo_root = get_project_root()
-    compose_file = repo_root / "docker" / "docker-compose.yml"
-    container_composer = os.environ.get(
-        ERDDAP_CONTAINER_COMPOSER_ENV_VAR, "docker-compose"
-    )
     process = run_command(
-        [container_composer, "-f", str(compose_file), "exec", service, *command],
+        [*get_compose_command(), "exec", service, *command],
         capture=capture,
     )
     return process.stdout or ""
 
 
 def test_dataset(dataset_id: str):
-    podman_command = [
+    command = [
         "bash",
         "-c",
         f"cd webapps/erddap/WEB-INF/ && bash DasDds.sh {dataset_id}",
@@ -107,7 +136,7 @@ def test_dataset(dataset_id: str):
     )
 
     print_banner(message)
-    run_command_in_service_container(ERDDAP_SERVICE, podman_command)
+    run_command_in_service_container(ERDDAP_SERVICE, command)
 
 
 def print_banner(message: str):
@@ -128,36 +157,32 @@ def print_banner(message: str):
 def generate_dataset_xml(
     target_directory: Path, file_pattern: str, dataset_type: str, verbose: bool = False
 ) -> str:
-    repo_root = get_project_root()
-    data_dir = repo_root / "data"
+    data_dir = get_data_dir().resolve()
+    target_directory = target_directory.resolve()
     if data_dir not in (target_directory, *target_directory.parents):
-        raise DatasetNotInRepoError("Dataset not in ERDDAP data directory.")
+        raise DatasetNotInRepoError(f"Dataset not in ERDDAP data directory: {data_dir}")
 
-    container_manager = os.environ.get(ERDDAP_CONTAINER_MANAGER_ENV_VAR, "docker")
-    flag_key = f"{datetime.datetime.now().timestamp():.0f}"
     default_input = ['""'] * 18
-    podman_command = [
-        container_manager,
+    command = [
+        *get_compose_command(),
         "run",
         "--rm",
-        "-v",
-        f"{target_directory.absolute()}:/data/data_dir",
+        "--no-deps",
+        "-T",
         "--workdir",
-        "/usr/local/tomcat/webapps/erddap/WEB-INF",
-        "-e",
-        f"ERDDAP_flagKeyKey={flag_key}",
-        "docker.io/axiom/docker-erddap:v2.28.1",
+        ERDDAP_WEB_INF,
+        ERDDAP_SERVICE,
         "bash",
         "./GenerateDatasetsXml.sh",
         dataset_type,
-        "/data/data_dir",
+        str(relative_data_path(target_directory)),
         file_pattern,
         *default_input,
     ]
 
     print_banner("Running GenerateDatasetsXml.sh inside separate container.")
     try:
-        process = run_command(podman_command, capture=True)
+        process = run_command(command, capture=True)
     except subprocess.CalledProcessError as exc:
         if exc.stderr:
             print(exc.stderr)
@@ -188,8 +213,7 @@ def request_update_of_dataset(dataset_id: str):
 
 
 def build_xml_and_trigger_update():
-    repo_root = get_project_root()
-    datasets_d = repo_root / "docker" / "datasets.d"
+    datasets_d = get_datasets_d_dir()
 
     run_datasets_d_script()
     for dataset in datasets_d.glob("*.xml"):
@@ -207,7 +231,7 @@ def get_dataset_info() -> defaultdict[Any, dict]:
 
     explicit_active_state = {"true": "active", "false": "deactivated"}
 
-    datasets_d = repo_root / "docker" / "datasets.d"
+    datasets_d = get_datasets_d_dir()
     for datasets_d_path in datasets_d.glob("*.xml"):
         for dataset in etree.parse(datasets_d_path).xpath("/dataset"):
             found_datasets[dataset.get("datasetID")]["datasets.d"] = (
@@ -223,8 +247,7 @@ def get_dataset_info() -> defaultdict[Any, dict]:
 
 
 def activate_dataset(dataset_id: str):
-    repo_root = get_project_root()
-    datasets_d = repo_root / "docker" / "datasets.d"
+    datasets_d = get_datasets_d_dir()
 
     for datasets_d_path in datasets_d.glob("*.xml"):
         tree = etree.parse(datasets_d_path)
@@ -246,8 +269,7 @@ def activate_dataset(dataset_id: str):
 
 
 def deactivate_dataset(dataset_id: str):
-    repo_root = get_project_root()
-    datasets_d = repo_root / "docker" / "datasets.d"
+    datasets_d = get_datasets_d_dir()
 
     for datasets_d_path in datasets_d.glob("*.xml"):
         tree = etree.parse(datasets_d_path)
@@ -268,7 +290,6 @@ def deactivate_dataset(dataset_id: str):
         print(f"There is no active dataset with datasetID '{dataset_id}'.")
 
 
-def relative_data_path(dataset_directory: Path):
-    repo_root = get_project_root()
-    data_directory = repo_root / "data"
-    return Path("/data") / dataset_directory.absolute().relative_to(data_directory)
+def relative_data_path(dataset_directory: Path) -> Path:
+    data_directory = get_data_dir().resolve()
+    return Path("/data") / dataset_directory.resolve().relative_to(data_directory)
